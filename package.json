@@ -1,6 +1,6 @@
 {
   "name": "agent-love-letters",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Leave one-shot letters for coding agents working in other repos on your machine. Delivered at session start in Claude Code, Codex, and pi.",
   "bin": {
     "love-letters": "bin/love-letters"

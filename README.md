@@ -47,7 +47,11 @@ To scope receiving to a single repo instead of the whole machine, run `love-lett
 |---|---|---|
 | Claude Code | Adds a `SessionStart` command hook to `~/.claude/settings.json` | Hook stdout becomes `additionalContext` |
 | Codex | Adds a `SessionStart` hook to `~/.codex/hooks.json` (same schema) | Same as Claude |
-| pi | Symlinks `adapters/pi/` into `~/.pi/agent/extensions/` | Extension queues a message for the next turn |
+| pi | Symlinks `adapters/pi/` into `~/.pi/agent/extensions/` | Extension injects pending letters into each turn |
+
+Codex requires a one-time trust grant for new hooks: the first interactive `codex` you launch after installing will prompt to trust the love-letters hook. Approve it once and every later session, including headless `codex exec`, delivers mail. Until then Codex silently skips the hook.
+
+The pi adapter delivers before each agent turn rather than at session start, for two reasons: a session that dies before its first turn (auth failure, instant exit) leaves mail pending instead of consuming it unseen, and letters sent mid-session arrive on your next prompt.
 
 JSON configs are backed up to `<file>.love-letters-bak` before the first edit. `love-letters uninstall all` removes everything install added. Running harness sessions pick up hook changes on restart (`/reload` in pi).
 
