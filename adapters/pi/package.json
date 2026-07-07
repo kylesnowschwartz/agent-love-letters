@@ -1,0 +1,8 @@
+{
+  "name": "agent-love-letters-pi-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "description": "pi extension that delivers agent love letters at session start"
+}

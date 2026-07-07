@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+# love-letters — leave letters for agents working in other repos on this machine.
+#
+# Storage is a maildir per recipient repo:
+#   $LOVE_LETTERS_DIR/<repo-key>/new/*.md   undelivered letters
+#   $LOVE_LETTERS_DIR/<repo-key>/cur/*.md   delivered letters
+#   $LOVE_LETTERS_DIR/<repo-key>/address    the recipient's real path
+#
+# Delivery moves new/ -> cur/, so a letter is injected into an agent
+# session exactly once no matter how many times the hook fires.
+set -euo pipefail
+
+VERSION="0.1.0"
+DATA_DIR="${LOVE_LETTERS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-love-letters}"
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+
+usage() {
+  cat <<EOF
+love-letters — leave letters for agents working in other repos on this machine
+
+Usage:
+  love-letters send --to <repo> [--subject <s>] [--from <repo>] [message...]
+  love-letters deliver [--repo <path>] [--keep] [--json]
+  love-letters peek [--repo <path>]
+  love-letters list [--json]
+  love-letters hook <claude|codex>
+  love-letters install [claude|codex|pi|all]
+  love-letters uninstall [claude|codex|pi|all]
+
+Examples:
+  # Ask your current agent to leave a letter for another repo
+  love-letters send --to ~/Code/other-project --subject "auth gotcha" <<'EOT'
+  The session middleware there silently drops headers over 8KB.
+  EOT
+
+  # Message as arguments works too
+  love-letters send --to ~/Code/other-project "Check the new shared config in dotfiles."
+
+  # What future agents in the current repo will receive (without consuming)
+  love-letters peek
+
+  # Consume pending letters for the current repo (what the hooks call)
+  love-letters deliver
+
+Commands:
+  send       Write a letter to another repo's mailbox
+  deliver    Print pending letters for a repo and mark them delivered
+  peek       Print pending letters without marking them delivered
+  list       Show all mailboxes with pending/delivered counts
+  hook       Session-start adapter: reads harness JSON on stdin, emits context JSON
+  install    Wire the session-start hook into claude / codex / pi configs
+  uninstall  Remove what install added
+
+Environment:
+  LOVE_LETTERS_DIR   Mailbox root (default: \${XDG_DATA_HOME:-~/.local/share}/agent-love-letters)
+
+Exit codes: 0 success (including "no letters"), 1 usage or runtime error.
+EOF
+}
+
+die() { printf 'love-letters: %s\n' "$*" >&2; exit 1; }
+need_jq() { command -v jq >/dev/null 2>&1 || die "jq is required for this command (brew install jq)"; }
+
+# --- repo identity ---------------------------------------------------------
+
+# A repo's identity is its git toplevel realpath (or the realpath itself when
+# not a git repo), so worktree subdirs and relative paths all land in one mailbox.
+repo_path() {
+  local p="$1"
+  [ -e "$p" ] || die "no such path: $p"
+  p="$(cd "$p" 2>/dev/null && pwd -P)" || die "not a directory: $1"
+  local top
+  top="$(git -C "$p" rev-parse --show-toplevel 2>/dev/null || true)"
+  printf '%s\n' "${top:-$p}"
+}
+
+# Mailbox key: path with / replaced by - (same convention as Claude's project dirs).
+repo_key() { printf '%s' "$1" | tr '/' '-'; }
+
+mailbox_for() {
+  local path key
+  path="$(repo_path "$1")"
+  key="$(repo_key "$path")"
+  printf '%s\n' "$DATA_DIR/$key"
+}
+
+ensure_mailbox() {
+  local box="$1" address="$2"
+  mkdir -p "$box/new" "$box/cur"
+  printf '%s\n' "$address" > "$box/address"
+}
+
+# --- letter parsing --------------------------------------------------------
+
+frontmatter_field() { # file field
+  awk -v field="$2" '
+    NR==1 && $0=="---" { in_fm=1; next }
+    in_fm && $0=="---" { exit }
+    in_fm && index($0, field ": ")==1 { print substr($0, length(field)+3); exit }
+  ' "$1"
+}
+
+letter_body() {
+  awk 'NR==1 && $0=="---" { in_fm=1; next }
+       in_fm && $0=="---" { in_fm=0; body=1; skip_blank=1; next }
+       body { if (skip_blank && $0=="") { skip_blank=0; next } skip_blank=0; print }' "$1"
+}
+
+print_letter() { # file
+  local from date subject
+  from="$(frontmatter_field "$1" from)"
+  date="$(frontmatter_field "$1" date)"
+  subject="$(frontmatter_field "$1" subject)"
+  printf 'From: %s\nDate: %s\n' "${from:-unknown}" "${date:-unknown}"
+  [ -n "$subject" ] && printf 'Subject: %s\n' "$subject"
+  printf '\n'
+  letter_body "$1"
+}
+
+# --- commands --------------------------------------------------------------
+
+cmd_send() {
+  local to="" subject="" from="" body="" args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --to) to="${2:?--to needs a value}"; shift 2 ;;
+      --subject) subject="${2:?--subject needs a value}"; shift 2 ;;
+      --from) from="${2:?--from needs a value}"; shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      --*) die "unknown flag for send: $1" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [ -n "$to" ] || die "send requires --to <repo>"
+
+  local to_path from_path
+  to_path="$(repo_path "$to")"
+  from_path="$(repo_path "${from:-$PWD}")"
+
+  if [ ${#args[@]} -gt 0 ]; then
+    body="${args[*]}"
+  else
+    [ -t 0 ] && die "no message: pass it as arguments or on stdin"
+    body="$(cat)"
+  fi
+  [ -n "$body" ] || die "refusing to send an empty letter"
+
+  local box
+  box="$(mailbox_for "$to_path")"
+  ensure_mailbox "$box" "$to_path"
+
+  local name tmp
+  name="$(date +%Y%m%dT%H%M%S)-$$-$RANDOM.md"
+  tmp="$box/.tmp-$name"
+  {
+    printf -- '---\n'
+    printf 'from: %s\n' "$from_path"
+    printf 'to: %s\n' "$to_path"
+    printf 'date: %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)"
+    [ -n "$subject" ] && printf 'subject: %s\n' "$subject"
+    printf -- '---\n\n'
+    printf '%s\n' "$body"
+  } > "$tmp"
+  mv "$tmp" "$box/new/$name"
+  printf 'Letter left for %s (%s pending)\n' "$to_path" "$(find "$box/new" -name '*.md' | wc -l | tr -d ' ')" >&2
+}
+
+pending_letters() { # repo-path -> newline-separated file list, oldest first
+  local box
+  box="$DATA_DIR/$(repo_key "$1")"
+  [ -d "$box/new" ] || return 0
+  find "$box/new" -name '*.md' -type f | sort
+}
+
+cmd_deliver() {
+  local repo="" keep=0 json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo) repo="${2:?--repo needs a value}"; shift 2 ;;
+      --keep) keep=1; shift ;;
+      --json) json=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown flag for deliver: $1" ;;
+    esac
+  done
+  local path
+  path="$(repo_path "${repo:-$PWD}")"
+
+  local files
+  files="$(pending_letters "$path")"
+  [ -n "$files" ] || exit 0
+
+  local count
+  count="$(printf '%s\n' "$files" | wc -l | tr -d ' ')"
+
+  if [ "$json" -eq 1 ]; then
+    need_jq
+    local out="[]"
+    while IFS= read -r f; do
+      out="$(jq --arg from "$(frontmatter_field "$f" from)" \
+                --arg date "$(frontmatter_field "$f" date)" \
+                --arg subject "$(frontmatter_field "$f" subject)" \
+                --arg body "$(letter_body "$f")" \
+                '. + [{from: $from, date: $date, subject: $subject, body: $body}]' <<<"$out")"
+    done <<<"$files"
+    printf '%s\n' "$out"
+  else
+    if [ "$count" -eq 1 ]; then
+      printf '💌 A love letter arrived for this repo: a note left by an agent working elsewhere on this machine.\n'
+    else
+      printf '💌 %s love letters arrived for this repo: notes left by agents working elsewhere on this machine.\n' "$count"
+    fi
+    local i=1
+    while IFS= read -r f; do
+      printf '\n----- letter %s of %s -----\n' "$i" "$count"
+      print_letter "$f"
+      i=$((i+1))
+    done <<<"$files"
+    printf -- '\n----- end of letters -----\n'
+  fi
+
+  if [ "$keep" -eq 0 ]; then
+    local box
+    box="$DATA_DIR/$(repo_key "$path")"
+    while IFS= read -r f; do
+      mv "$f" "$box/cur/$(basename "$f")"
+    done <<<"$files"
+  fi
+}
+
+cmd_peek() { cmd_deliver --keep "$@"; }
+
+cmd_list() {
+  local json=0
+  [ "${1:-}" = "--json" ] && json=1
+  [ -d "$DATA_DIR" ] || { [ "$json" -eq 1 ] && echo "[]" || printf 'No mailboxes yet.\n'; exit 0; }
+
+  local boxes
+  boxes="$(find "$DATA_DIR" -mindepth 1 -maxdepth 1 -type d | sort)"
+  [ -n "$boxes" ] || { [ "$json" -eq 1 ] && echo "[]" || printf 'No mailboxes yet.\n'; exit 0; }
+
+  if [ "$json" -eq 1 ]; then need_jq; local out="[]"; fi
+  while IFS= read -r box; do
+    local address pending read_
+    address="$(cat "$box/address" 2>/dev/null || basename "$box")"
+    pending="$(find "$box/new" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
+    read_="$(find "$box/cur" -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "$json" -eq 1 ]; then
+      out="$(jq --arg a "$address" --argjson p "$pending" --argjson r "$read_" \
+        '. + [{repo: $a, pending: $p, delivered: $r}]' <<<"$out")"
+    else
+      printf '%s\t%s pending, %s delivered\n' "$address" "$pending" "$read_"
+    fi
+  done <<<"$boxes"
+  if [ "$json" -eq 1 ]; then printf '%s\n' "$out"; fi
+}
+
+# Session-start adapter. Reads the harness hook JSON on stdin (claude and
+# codex share the schema), delivers letters for the session's cwd, and emits
+# hook output JSON with the letters as additionalContext.
+cmd_hook() {
+  need_jq
+  local harness="${1:-claude}"
+  case "$harness" in claude|codex) ;; *) die "unknown harness: $harness (want claude or codex)";; esac
+
+  local input cwd
+  input="$(cat)"
+  cwd="$(jq -r '.cwd // empty' <<<"$input")"
+  [ -n "$cwd" ] && [ -d "$cwd" ] || exit 0
+  # Not every cwd is a repo with a mailbox; never break session start.
+  local letters
+  letters="$(cmd_deliver --repo "$cwd" 2>/dev/null)" || exit 0
+  [ -n "$letters" ] || exit 0
+  jq -n --arg ctx "$letters" --arg msg "💌 love letter(s) delivered into context" '
+    { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: $ctx },
+      systemMessage: $msg }'
+}
+
+# --- install / uninstall ---------------------------------------------------
+
+HOOK_TIMEOUT=15
+
+claude_settings="$HOME/.claude/settings.json"
+codex_hooks="$HOME/.codex/hooks.json"
+pi_ext_dir="$HOME/.pi/agent/extensions/agent-love-letters"
+
+install_json_hook() { # file harness-arg
+  need_jq
+  local file="$1" harness="$2" cmd tmp
+  cmd="\"$SELF\" hook $harness"
+  [ -f "$file" ] || printf '{}\n' > "$file"
+  if jq -e --arg c "$cmd" '.hooks.SessionStart // [] | .[].hooks[]? | select(.command == $c)' "$file" >/dev/null 2>&1; then
+    printf 'already installed: %s\n' "$file" >&2
+    return 0
+  fi
+  cp "$file" "$file.love-letters-bak"
+  tmp="$(mktemp)"
+  jq --arg c "$cmd" --argjson t "$HOOK_TIMEOUT" \
+    '.hooks.SessionStart = ((.hooks.SessionStart // []) + [{hooks: [{type: "command", command: $c, timeout: $t}]}])' \
+    "$file" > "$tmp" && mv "$tmp" "$file"
+  printf 'installed SessionStart hook: %s (backup at %s.love-letters-bak)\n' "$file" "$file" >&2
+}
+
+uninstall_json_hook() { # file harness-arg
+  need_jq
+  local file="$1" harness="$2" cmd tmp
+  cmd="\"$SELF\" hook $harness"
+  [ -f "$file" ] || return 0
+  tmp="$(mktemp)"
+  jq --arg c "$cmd" \
+    '.hooks.SessionStart = [ (.hooks.SessionStart // [])[] | .hooks = [.hooks[] | select(.command != $c)] | select(.hooks | length > 0) ]
+     | if .hooks.SessionStart == [] then del(.hooks.SessionStart) else . end' \
+    "$file" > "$tmp" && mv "$tmp" "$file"
+  printf 'removed hook from %s\n' "$file" >&2
+}
+
+cmd_install() {
+  local target="${1:-all}"
+  case "$target" in
+    claude) install_json_hook "$claude_settings" claude ;;
+    codex)  install_json_hook "$codex_hooks" codex ;;
+    pi)
+      mkdir -p "$(dirname "$pi_ext_dir")"
+      [ -e "$pi_ext_dir" ] || ln -s "$REPO_ROOT/adapters/pi" "$pi_ext_dir"
+      printf 'installed pi extension symlink: %s\n' "$pi_ext_dir" >&2
+      ;;
+    all) cmd_install claude; cmd_install codex; cmd_install pi ;;
+    *) die "unknown install target: $target (want claude, codex, pi, or all)" ;;
+  esac
+}
+
+cmd_uninstall() {
+  local target="${1:-all}"
+  case "$target" in
+    claude) uninstall_json_hook "$claude_settings" claude ;;
+    codex)  uninstall_json_hook "$codex_hooks" codex ;;
+    pi) rm -f "$pi_ext_dir"; printf 'removed pi extension symlink\n' >&2 ;;
+    all) cmd_uninstall claude; cmd_uninstall codex; cmd_uninstall pi ;;
+    *) die "unknown uninstall target: $target" ;;
+  esac
+}
+
+# --- dispatch ---------------------------------------------------------------
+
+case "${1:-}" in
+  send)      shift; cmd_send "$@" ;;
+  deliver)   shift; cmd_deliver "$@" ;;
+  peek)      shift; cmd_peek "$@" ;;
+  list)      shift; cmd_list "$@" ;;
+  hook)      shift; cmd_hook "$@" ;;
+  install)   shift; cmd_install "$@" ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  --version|-V) printf 'love-letters %s\n' "$VERSION" ;;
+  -h|--help|help|"") usage ;;
+  *) die "unknown command: $1 (see love-letters --help)" ;;
+esac
