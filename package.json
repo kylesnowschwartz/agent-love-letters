@@ -1,0 +1,35 @@
+{
+  "name": "agent-love-letters",
+  "version": "0.2.0",
+  "description": "Leave one-shot letters for coding agents working in other repos on your machine. Delivered at session start in Claude Code, Codex, and pi.",
+  "bin": {
+    "love-letters": "bin/love-letters"
+  },
+  "files": [
+    "bin",
+    "adapters",
+    "skills",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "test/run-tests.sh"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/kylesnowschwartz/agent-love-letters.git"
+  },
+  "keywords": [
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "pi",
+    "agent-memory",
+    "hooks",
+    "maildir"
+  ],
+  "author": "Kyle Snow Schwartz <kyle.snowschwartz@gmail.com>",
+  "license": "MIT"
+}

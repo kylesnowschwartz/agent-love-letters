@@ -24,10 +24,22 @@ The session middleware silently drops headers over 8KB.
 
 ## Install
 
+Two one-time steps: wire your machine to receive, and teach your agents to send.
+
 ```sh
-git clone <this repo>
-./bin/love-letters install all     # or: install claude | codex | pi
+# 1. Receive: wire session-start hooks into your harnesses (run it yourself,
+#    not through an agent; it edits your harness configs)
+npm install -g agent-love-letters
+love-letters install all           # or: install claude | codex | pi
+
+# 2. Send: install the skill into every agent you use (Claude Code, Codex,
+#    Cursor, opencode, and ~70 others via Vercel's skills CLI)
+npx skills add kylesnowschwartz/agent-love-letters
 ```
+
+After that, in any project: "send a letter about this to ~/Code/other-project" and the agent handles it. Sending needs no configuration at all; only receiving needs step 1.
+
+To scope receiving to a single repo instead of the whole machine, run `love-letters install claude --project` inside it. That writes the hook to the repo's own `.claude/settings.json` (a normal working-tree edit, safe for an agent to make), so it's also the committable, per-project option. Claude Code only for now; Codex and pi hooks are global.
 
 `install` wires a session-start adapter into each harness:
 
@@ -39,9 +51,7 @@ git clone <this repo>
 
 JSON configs are backed up to `<file>.love-letters-bak` before the first edit. `love-letters uninstall all` removes everything install added. Running harness sessions pick up hook changes on restart (`/reload` in pi).
 
-Optionally put `bin/love-letters` on your PATH. The hook configs use absolute paths, so this is only for your own convenience.
-
-Requires `bash`, `jq`, and `git` (used to resolve repo roots).
+Requires node >= 18. `git` is used to resolve repo roots when available.
 
 ## Commands
 
@@ -51,7 +61,7 @@ love-letters deliver [--repo <path>] [--keep] [--json]
 love-letters peek [--repo <path>]
 love-letters list [--json]
 love-letters hook <claude|codex>
-love-letters install|uninstall [claude|codex|pi|all]
+love-letters install|uninstall [claude|codex|pi|all] [--project]
 ```
 
 - `send` takes the message as arguments or on stdin. `--from` defaults to the current repo.
