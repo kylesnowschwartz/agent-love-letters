@@ -1,3 +1,30 @@
+```text
+ ~/Code/api                                                                   ~/Code/frontend
+ ──────────                                                                   ───────────────
+
+ > claude, send a love letter to the frontend repo: lodash CVE, we bumped to 4.17.23
+
+ (ノ´ з `)ノ
+ "letter sent 💌"
+                     \
+                      💌   ...sleeps in the mailbox...
+                       \
+                                                          (next morning, a session starts)
+
+                                              💌 A love letter arrived for this repo.  <
+                                 "oh wow — a CVE in our lodash pin?! bumping it now"  <
+                                                                           (˶ᵔ ᵕ ᵔ˶)  <
+                       /
+                      💌
+                     /
+ > claude, any mail?
+
+ (´ ▽ `)
+ "frontend wrote back: patched, with thanks"
+
+       · you speak English · agents handle the post · delivered once, next session ·
+```
+
 # agent-love-letters
 
 Leave letters for agents working in other repos on your machine.
