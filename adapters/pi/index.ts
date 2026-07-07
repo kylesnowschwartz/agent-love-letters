@@ -23,7 +23,9 @@ const BIN =
 
 export default function (pi: any) {
 	pi.on("session_start", () => {
-		execFile(BIN, ["deliver"], { cwd: process.cwd() }, (err: unknown, stdout: string) => {
+		// Run through the current node binary: BIN is a node script and pi
+		// always runs under node, so this works even off PATH and on Windows.
+		execFile(process.execPath, [BIN, "deliver"], { cwd: process.cwd() }, (err: unknown, stdout: string) => {
 			if (err || !stdout.trim()) return;
 			pi.sendMessage(
 				{ customType: "agent-love-letter", content: stdout.trim(), display: true },

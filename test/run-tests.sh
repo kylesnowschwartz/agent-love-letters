@@ -136,6 +136,23 @@ assert_eq "claude uninstall removes hook" "$(jq '.hooks.SessionStart // [] | len
 assert_eq "codex uninstall keeps other hooks" "$(jq -r '.hooks.Stop[0].hooks[0].command' "$FAKE_HOME/.codex/hooks.json")" "existing"
 [ ! -e "$FAKE_HOME/.pi/agent/extensions/agent-love-letters" ] && ok "pi uninstall removes symlink" || fail "pi uninstall removes symlink" "still there"
 
+# --- install --project (repo-local claude settings) --------------------------
+
+PROJ="$WORK/proj"
+git init -q "$PROJ"
+(cd "$PROJ" && "$BIN" install claude --project 2>/dev/null)
+assert_contains "project install writes repo settings" \
+  "$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$PROJ/.claude/settings.json")" "hook claude"
+(cd "$PROJ" && "$BIN" install claude --project 2>/dev/null)
+assert_eq "project install is idempotent" "$(jq '.hooks.SessionStart | length' "$PROJ/.claude/settings.json")" "1"
+(cd "$PROJ" && "$BIN" uninstall claude --project 2>/dev/null)
+assert_eq "project uninstall removes hook" "$(jq '.hooks.SessionStart // [] | length' "$PROJ/.claude/settings.json")" "0"
+if "$BIN" install codex --project 2>/dev/null; then
+  fail "--project rejected for codex" "install succeeded"
+else
+  ok "--project rejected for codex"
+fi
+
 # --- summary -----------------------------------------------------------------
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
